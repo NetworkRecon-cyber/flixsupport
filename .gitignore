@@ -1,0 +1,4 @@
+.env
+flix_data.json
+flix_data.tmp
+__pycache__/
