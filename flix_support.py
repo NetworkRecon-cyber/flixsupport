@@ -411,6 +411,8 @@ async def panel_choices(interaction: discord.Interaction, current: str):
         label = f"#{pid} | {p['name']} | {p['description']}"[:100]
         if current.lower() in label.lower():
             out.append(app_commands.Choice(name=label, value=pid))
+    if not guild_cfg(interaction.guild_id)["panels"]:
+        return [app_commands.Choice(name="No saved panels - create one with /panel create", value="0")]
     return out[:25]
 
 
