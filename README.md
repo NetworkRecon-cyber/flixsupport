@@ -12,8 +12,8 @@ Read Message History, Embed Links, Attach Files, Manage Channels, Manage Roles.
 Keep the bot's role above the verification roles.
 
 ## Commands
-- `/staff add|remove|list` - support roles
-- `/setup transcripts` - transcript log channel
+- `/staff add|remove|list` - support roles, set per panel
+- `/setup transcripts` - transcript channel, set per panel
 - `/panel create|title|category|delete` - ticket panels
 - `/verify panel` - verification panel
 

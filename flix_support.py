@@ -51,18 +51,21 @@ def save_data() -> None:
 
 def guild_cfg(guild_id: int) -> dict:
     cfg = DATA.setdefault(str(guild_id), {})
-    cfg.setdefault("roles", [])
-    cfg.setdefault("transcripts", None)
     cfg.setdefault("panels", {})
     cfg.setdefault("tickets", {})
     cfg.setdefault("next_panel", 1)
+    for panel in cfg["panels"].values():
+        panel.setdefault("roles", [])
+        panel.setdefault("transcripts", None)
     return cfg
 
 
-def is_staff(member: discord.Member) -> bool:
+def is_staff(member: discord.Member, pid: str) -> bool:
+    """Staff for one panel only."""
     if member.guild_permissions.manage_guild:
         return True
-    roles = set(guild_cfg(member.guild.id)["roles"])
+    panel = guild_cfg(member.guild.id)["panels"].get(pid)
+    roles = set(panel["roles"]) if panel else set()
     return any(r.id in roles for r in member.roles)
 
 
@@ -123,7 +126,7 @@ async def open_ticket(interaction: discord.Interaction, pid: str) -> None:
         view_channel=True, send_messages=True, read_message_history=True,
         attach_files=True, embed_links=True,
     )
-    staff_roles = [r for r in (guild.get_role(i) for i in cfg["roles"]) if r]
+    staff_roles = [r for r in (guild.get_role(i) for i in panel["roles"]) if r]
     overwrites = {
         guild.default_role: discord.PermissionOverwrite(view_channel=False),
         user: allow,
@@ -170,7 +173,7 @@ class TicketView(discord.ui.View):
         if not ticket:
             return await reply(interaction, "This isn't a tracked ticket.")
         user = interaction.user
-        if not is_staff(user):
+        if not is_staff(user, ticket["panel"]):
             return await reply(interaction, "Only support staff can claim tickets.")
         if user.id == ticket["opener"]:
             return await reply(interaction, "You can't claim your own ticket.")
@@ -198,7 +201,7 @@ class TicketView(discord.ui.View):
         ticket = guild_cfg(interaction.guild_id)["tickets"].get(str(interaction.channel_id))
         if not ticket:
             return await reply(interaction, "This isn't a tracked ticket.")
-        if interaction.user.id != ticket["opener"] and not is_staff(interaction.user):
+        if interaction.user.id != ticket["opener"] and not is_staff(interaction.user, ticket["panel"]):
             return await reply(interaction, "You can't close this ticket.")
         await interaction.response.send_message("Close this ticket?", view=ConfirmClose(), ephemeral=True)
 
@@ -223,9 +226,10 @@ async def close_ticket(interaction: discord.Interaction) -> None:
     ticket = cfg["tickets"].get(str(channel.id))
     if not ticket or channel.id in closing:
         return
-    log_channel = guild.get_channel(cfg["transcripts"] or 0)
+    panel = cfg["panels"].get(ticket["panel"])
+    log_channel = guild.get_channel((panel and panel["transcripts"]) or 0)
     if not log_channel:
-        return await reply(interaction, "No transcript channel set. An admin needs to run `/setup transcripts`.")
+        return await reply(interaction, "No transcript channel set for this panel. An admin needs to run `/setup transcripts`.")
 
     closing.add(channel.id)
     try:
@@ -441,9 +445,10 @@ async def panel_create(
     cfg["panels"][pid] = {
         "name": "ticket", "description": description[:60], "category": category.id,
         "channel": target.id, "message": message.id,
+        "roles": [], "transcripts": None,
     }
     save_data()
-    await reply(interaction, f"Panel #{pid} posted in {target.mention}. Now set its ticket name with `/panel title`.")
+    await reply(interaction, f"Panel #{pid} posted in {target.mention}. Now run `/panel title`, `/staff add` and `/setup transcripts` for it.")
 
 
 @panel_group.command(name="title", description="Set the hidden name used on this panel's ticket channels")
@@ -469,14 +474,17 @@ async def panel_category(interaction: discord.Interaction, panel: str, category:
     await reply(interaction, f"Panel #{panel} tickets now go to **{category.name}**.")
 
 
-@panel_group.command(name="delete", description="Delete a panel (open tickets stay)")
+@panel_group.command(name="delete", description="Delete a panel (close its tickets first)")
 @app_commands.autocomplete(panel=panel_choices)
 async def panel_delete(interaction: discord.Interaction, panel: str):
     await interaction.response.defer(ephemeral=True)
     cfg = guild_cfg(interaction.guild_id)
-    p = cfg["panels"].pop(panel, None)
+    p = cfg["panels"].get(panel)
     if not p:
         return await reply(interaction, "Panel not found.")
+    if any(t["panel"] == panel and interaction.guild.get_channel(int(cid)) for cid, t in cfg["tickets"].items()):
+        return await reply(interaction, "Close this panel's open tickets first.")
+    del cfg["panels"][panel]
     save_data()
     channel = interaction.guild.get_channel(p["channel"])
     if channel:
@@ -487,41 +495,53 @@ async def panel_delete(interaction: discord.Interaction, panel: str):
     await reply(interaction, f"Panel #{panel} deleted.")
 
 
-@staff_group.command(name="add", description="Add a support role")
-async def staff_add(interaction: discord.Interaction, role: discord.Role):
+@staff_group.command(name="add", description="Add a support role to one panel")
+@app_commands.autocomplete(panel=panel_choices)
+async def staff_add(interaction: discord.Interaction, panel: str, role: discord.Role):
+    p = guild_cfg(interaction.guild_id)["panels"].get(panel)
+    if not p:
+        return await reply(interaction, "Panel not found.")
     if role.is_default():
         return await reply(interaction, "@everyone can't be a support role.")
-    roles = guild_cfg(interaction.guild_id)["roles"]
-    if role.id not in roles:
-        roles.append(role.id)
+    if role.id not in p["roles"]:
+        p["roles"].append(role.id)
         save_data()
-    await reply(interaction, f"{role.mention} is support staff. Applies to new tickets.")
+    await reply(interaction, f"{role.mention} is support staff for panel #{panel}. Applies to new tickets.")
 
 
-@staff_group.command(name="remove", description="Remove a support role")
-async def staff_remove(interaction: discord.Interaction, role: discord.Role):
-    roles = guild_cfg(interaction.guild_id)["roles"]
-    if role.id not in roles:
-        return await reply(interaction, "That role isn't support staff.")
-    roles.remove(role.id)
+@staff_group.command(name="remove", description="Remove a support role from one panel")
+@app_commands.autocomplete(panel=panel_choices)
+async def staff_remove(interaction: discord.Interaction, panel: str, role: discord.Role):
+    p = guild_cfg(interaction.guild_id)["panels"].get(panel)
+    if not p or role.id not in p["roles"]:
+        return await reply(interaction, "That role isn't support staff for that panel.")
+    p["roles"].remove(role.id)
     save_data()
-    await reply(interaction, f"{role.mention} removed. Already-open tickets keep their access.")
+    await reply(interaction, f"{role.mention} removed from panel #{panel}. Already-open tickets keep their access.")
 
 
-@staff_group.command(name="list", description="List support roles")
+@staff_group.command(name="list", description="Show each panel's support roles and transcript channel")
 async def staff_list(interaction: discord.Interaction):
-    roles = guild_cfg(interaction.guild_id)["roles"]
-    await reply(interaction, " ".join(f"<@&{r}>" for r in roles) or "No support roles yet.")
+    lines = []
+    for pid, p in guild_cfg(interaction.guild_id)["panels"].items():
+        roles = " ".join(f"<@&{r}>" for r in p["roles"]) or "no roles"
+        log_to = f"<#{p['transcripts']}>" if p["transcripts"] else "not set"
+        lines.append(f"**#{pid} {p['name']}**: {roles} | transcripts: {log_to}")
+    await reply(interaction, "\n".join(lines)[:2000] or "No panels yet.")
 
 
-@setup_group.command(name="transcripts", description="Set the channel transcripts are sent to")
-async def setup_transcripts(interaction: discord.Interaction, channel: discord.TextChannel):
+@setup_group.command(name="transcripts", description="Set where one panel's transcripts are sent")
+@app_commands.autocomplete(panel=panel_choices)
+async def setup_transcripts(interaction: discord.Interaction, panel: str, channel: discord.TextChannel):
+    p = guild_cfg(interaction.guild_id)["panels"].get(panel)
+    if not p:
+        return await reply(interaction, "Panel not found.")
     perms = channel.permissions_for(interaction.guild.me)
     if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.attach_files):
         return await reply(interaction, f"I need View, Send, Embed Links and Attach Files in {channel.mention}.")
-    guild_cfg(interaction.guild_id)["transcripts"] = channel.id
+    p["transcripts"] = channel.id
     save_data()
-    await reply(interaction, f"Transcripts will go to {channel.mention}.")
+    await reply(interaction, f"Panel #{panel} transcripts will go to {channel.mention}.")
 
 
 # ---------------------------------------------------------------- client
