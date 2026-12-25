@@ -15,6 +15,7 @@ Keep the bot's role above the verification roles.
 - `/staff add|remove|list` - support roles, set per panel
 - `/setup transcripts` - transcript channel, set per panel
 - `/panel create|title|category|delete` - ticket panels
+- `/panel dropdown|label` - all panels in one dropdown menu
 - `/verify panel` - verification panel
 
 On Railway, attach a volume so settings survive redeploys.

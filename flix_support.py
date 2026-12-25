@@ -161,6 +161,34 @@ async def open_ticket(interaction: discord.Interaction, pid: str) -> None:
     await reply(interaction, f"Ticket created: {channel.mention}")
 
 
+class TicketMenu(discord.ui.DynamicItem[discord.ui.Select], template=r"flix:menu"):
+    def __init__(self, options: list[discord.SelectOption]):
+        super().__init__(discord.ui.Select(
+            placeholder="Select a ticket type...", options=options, custom_id="flix:menu",
+        ))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(item.options)
+
+    async def callback(self, interaction: discord.Interaction):
+        pid = self.item.values[0]
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        lock = open_locks.setdefault((interaction.guild_id, interaction.user.id), asyncio.Lock())
+        async with lock:
+            await open_ticket(interaction, pid)
+
+        # Redraw the menu so the same option can be picked again.
+        for option in self.item.options:
+            option.default = False
+        view = discord.ui.View(timeout=None)
+        view.add_item(TicketMenu(self.item.options))
+        try:
+            await interaction.message.edit(view=view)
+        except discord.HTTPException:
+            pass
+
+
 # ---------------------------------------------------------------- claim / close
 
 class TicketView(discord.ui.View):
@@ -447,7 +475,7 @@ async def panel_create(
     cfg["panels"][pid] = {
         "name": "ticket", "description": description[:60], "category": category.id,
         "channel": target.id, "message": message.id,
-        "roles": [], "transcripts": None,
+        "roles": [], "transcripts": None, "label": button,
     }
     save_data()
     await reply(interaction, f"Panel #{pid} posted in {target.mention}. Now run `/panel title`, `/staff add` and `/setup transcripts` for it.")
@@ -474,6 +502,61 @@ async def panel_category(interaction: discord.Interaction, panel: str, category:
     p["category"] = category.id
     save_data()
     await reply(interaction, f"Panel #{panel} tickets now go to **{category.name}**.")
+
+
+async def option_label(guild: discord.Guild, panel: dict) -> str:
+    if panel.get("label"):
+        return panel["label"]
+    # Panels made before labels were saved: read the text off their button.
+    channel = guild.get_channel(panel["channel"])
+    if channel:
+        try:
+            message = await channel.fetch_message(panel["message"])
+            return message.components[0].children[0].label
+        except (discord.HTTPException, IndexError, AttributeError):
+            pass
+    return "Open Ticket"
+
+
+@panel_group.command(name="dropdown", description="Post all panels as one dropdown menu")
+@app_commands.describe(message="Text shown above the menu", channel="Where to post it (default: here)")
+async def panel_dropdown(
+    interaction: discord.Interaction,
+    message: app_commands.Range[str, 1, 2000] = "Select an option below to open a ticket.",
+    channel: discord.TextChannel | None = None,
+):
+    await interaction.response.defer(ephemeral=True)
+    panels = guild_cfg(interaction.guild_id)["panels"]
+    if not panels:
+        return await reply(interaction, "Create a panel first with `/panel create`.")
+
+    options = []
+    for pid, p in list(panels.items())[:25]:
+        p["label"] = await option_label(interaction.guild, p)
+        options.append(discord.SelectOption(label=p["label"][:100], value=pid, emoji="🎫"))
+    save_data()
+
+    target = channel or interaction.channel
+    view = discord.ui.View(timeout=None)
+    view.add_item(TicketMenu(options))
+    embed = discord.Embed(title=BOT_TITLE, description=message.replace("\\n", "\n"), color=COLOR)
+    try:
+        await target.send(embed=embed, view=view, **brand(embed))
+    except discord.HTTPException:
+        return await reply(interaction, f"I can't post in {target.mention}.")
+    await reply(interaction, f"Dropdown posted in {target.mention}.")
+
+
+@panel_group.command(name="label", description="Change a panel's text in the dropdown")
+@app_commands.describe(panel="Which panel", label="Text shown in the dropdown")
+@app_commands.autocomplete(panel=panel_choices)
+async def panel_label(interaction: discord.Interaction, panel: str, label: app_commands.Range[str, 1, 80]):
+    p = guild_cfg(interaction.guild_id)["panels"].get(panel)
+    if not p:
+        return await reply(interaction, "Panel not found.")
+    p["label"] = label
+    save_data()
+    await reply(interaction, f"Panel #{panel} will show as **{label}**. Run `/panel dropdown` again to update the menu.")
 
 
 @panel_group.command(name="delete", description="Delete a panel (close its tickets first)")
@@ -556,7 +639,7 @@ class FlixSupport(discord.Client):
         self.tree = app_commands.CommandTree(self)
 
     async def setup_hook(self):
-        self.add_dynamic_items(OpenButton, VerifyButton)
+        self.add_dynamic_items(OpenButton, TicketMenu, VerifyButton)
         self.add_view(TicketView())
         for group in (panel_group, staff_group, setup_group, verify_group):
             self.tree.add_command(group)
