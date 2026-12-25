@@ -18,4 +18,7 @@ Keep the bot's role above the verification roles.
 - `/panel dropdown|label` - all panels in one dropdown menu
 - `/verify panel` - verification panel
 
-On Railway, attach a volume so settings survive redeploys.
+## Storage
+Set `MYSQL_URL` to keep settings in MySQL. On Railway, add this variable to the
+bot's service: `MYSQL_URL=${{MySQL.MYSQL_URL}}` (use your database service's name).
+Without it, settings go to `flix_data.json`.

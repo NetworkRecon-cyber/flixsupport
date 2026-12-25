@@ -1,1 +1,2 @@
 discord.py>=2.4,<3
+PyMySQL[rsa]>=1.1,<2

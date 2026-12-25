@@ -9,8 +9,10 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import discord
+import pymysql
 from discord import app_commands
 
 BOT_TITLE = "Flix Support"
@@ -33,16 +35,62 @@ def brand(embed: discord.Embed) -> dict:
 
 # ---------------------------------------------------------------- storage
 
-def load_data() -> dict:
+def mysql_settings() -> dict | None:
+    url = os.getenv("MYSQL_URL", "").strip()
+    if url:
+        u = urlsplit(url)
+        return {"host": u.hostname, "port": u.port or 3306, "user": unquote(u.username or ""),
+                "password": unquote(u.password or ""), "database": u.path.lstrip("/")}
+    if os.getenv("MYSQLHOST"):
+        return {"host": os.environ["MYSQLHOST"], "port": int(os.getenv("MYSQLPORT", "3306")),
+                "user": os.getenv("MYSQLUSER", "root"), "password": os.getenv("MYSQLPASSWORD", ""),
+                "database": os.getenv("MYSQLDATABASE", "railway")}
+    return None
+
+
+MYSQL = mysql_settings()
+
+
+def query(sql: str, args: tuple = ()):
+    """Run one statement on a fresh connection and return the first row."""
+    conn = pymysql.connect(**MYSQL, autocommit=True, charset="utf8mb4", connect_timeout=5,
+                           read_timeout=10, write_timeout=10)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, args)
+            return cur.fetchone()
+    finally:
+        conn.close()
+
+
+def load_file() -> dict:
     if DATA_FILE.exists():
         return json.loads(DATA_FILE.read_text(encoding="utf-8"))
     return {}
 
 
-DATA = load_data()
+def load_data() -> dict:
+    if not MYSQL:
+        return load_file()
+    query("CREATE TABLE IF NOT EXISTS flix_data (id TINYINT PRIMARY KEY, data LONGTEXT NOT NULL) "
+          "CHARACTER SET utf8mb4")
+    row = query("SELECT data FROM flix_data WHERE id = 1")
+    # An empty database picks up whatever the old JSON file held.
+    return json.loads(row[0]) if row else load_file()
+
+
+try:
+    DATA = load_data()
+except pymysql.MySQLError as e:
+    # Stop here: starting with empty data would overwrite the saved settings.
+    sys.exit(f"Couldn't connect to MySQL: {e}")
 
 
 def save_data() -> None:
+    if MYSQL:
+        text = json.dumps(DATA)
+        query("INSERT INTO flix_data (id, data) VALUES (1, %s) ON DUPLICATE KEY UPDATE data = %s", (text, text))
+        return
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     tmp = DATA_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(DATA, indent=2), encoding="utf-8")
@@ -646,7 +694,7 @@ class FlixSupport(discord.Client):
         await self.tree.sync()
 
     async def on_ready(self):
-        print(f"{BOT_TITLE} online as {self.user}")
+        print(f"{BOT_TITLE} online as {self.user} (storage: {'MySQL' if MYSQL else 'file'})")
 
 
 def main():
